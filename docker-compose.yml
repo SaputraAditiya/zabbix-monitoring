@@ -1,0 +1,142 @@
+version: "3.9"
+
+networks:
+  attendance-net:
+    driver: bridge
+
+volumes:
+  db_data:
+  zabbix-db-data:
+
+services:
+  # ------------------ DATABASE ------------------ #
+  db:
+    image: postgres:15
+    container_name: attendance_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: attendance_user
+      POSTGRES_PASSWORD: attendance_pass
+      POSTGRES_DB: attendance_db
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    networks:
+      - attendance-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U attendance_user"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ------------------ PGADMIN ------------------ #
+  pgadmin:
+    image: dpage/pgadmin4
+    container_name: attendance_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "8081:80"
+    depends_on:
+      - db
+    networks:
+      - attendance-net
+
+  # ------------------ BACKEND ------------------ #
+  backend:
+    build: ./backend
+    container_name: attendance_backend
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: attendance_user
+      DB_PASSWORD: attendance_pass
+      DB_NAME: attendance_db
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - db
+    command: sh -c "node init-db.js && node server.js"
+    networks:
+      - attendance-net
+    volumes:
+      - ./backend:/app
+      - ./form_count.txt:/app/form_count.txt
+
+  # ------------------ FRONTEND ------------------ #
+  frontend:
+    build: ./frontend
+    container_name: attendance_frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    networks:
+      - attendance-net
+
+  # ------------------ ZABBIX DB ------------------ #
+  zabbix-db:
+    image: postgres:15
+    container_name: zabbix-db
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbixpass
+      POSTGRES_DB: zabbix
+    volumes:
+      - zabbix-db-data:/var/lib/postgresql/data
+    networks:
+      - attendance-net
+
+  # ------------------ ZABBIX SERVER ------------------ #
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    container_name: zabbix-server
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbixpass
+      POSTGRES_DB: zabbix
+    depends_on:
+      - zabbix-db
+    ports:
+      - "10051:10051"
+    networks:
+      - attendance-net
+
+  # ------------------ ZABBIX WEB ------------------ #
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:ubuntu-7.0-latest
+    container_name: zabbix-web
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbixpass
+      POSTGRES_DB: zabbix
+      PHP_TZ: Asia/Jakarta
+    depends_on:
+      - zabbix-server
+      - zabbix-db
+    ports:
+      - "8080:8080"
+    networks:
+      - attendance-net
+
+  # ------------------ ZABBIX AGENT ------------------ #
+  zabbix-agent:
+    image: zabbix/zabbix-agent:alpine-7.0-latest
+    container_name: zabbix-agent
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_HOSTNAME: attendance_backend
+    depends_on:
+      - zabbix-server
+    networks:
+      - attendance-net
+    volumes:
+      - ./zabbix_agent2.conf:/etc/zabbix/zabbix_agent2.conf:ro
+      - ./form_count.txt:/app/form_count.txt
